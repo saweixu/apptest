@@ -2806,3 +2806,52 @@ else:
                         r["id"],
                         approval=False
                     )
+
+# ============================================================
+# RESET DEMO DATA
+# ============================================================
+
+if IS_ADMIN:
+
+    with st.sidebar:
+
+        st.divider()
+
+        with st.expander("🗑️ Reset Demo Data"):
+
+            st.warning(
+                "All requests, attachments and "
+                "approval history will be deleted."
+            )
+
+            confirm = st.checkbox(
+                "I confirm the deletion"
+            )
+
+            if st.button(
+                "Delete all demo data",
+                type="primary",
+                disabled=not confirm,
+                use_container_width=True
+            ):
+
+                with database() as db:
+
+                    db.execute("DELETE FROM files")
+
+                    db.execute("DELETE FROM events")
+
+                    db.execute("DELETE FROM requests")
+
+                    db.execute("""
+                        DELETE FROM sqlite_sequence
+                        WHERE name IN ('requests', 'files')
+                    """)
+
+                st.session_state.clear()
+
+                st.session_state["notice"] = (
+                    "All demo data has been deleted."
+                )
+
+                st.rerun()
