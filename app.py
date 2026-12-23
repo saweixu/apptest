@@ -92,14 +92,12 @@ div.stButton > button[kind="primary"]:hover {
 
 
 # ============================================================
-# DEMO MODE
+# CONFIGURATION
 # ============================================================
 
-USER = "demo"
-
-ADMIN = "Demo Admin"
-
 DATABASE = "expenses.db"
+
+ADMIN_NAME = "Demo Admin"
 
 DEPARTMENTS = [
     "CEO",
@@ -128,14 +126,12 @@ CATEGORIES = [
 # ============================================================
 
 def today():
-
     return datetime.now(
         ZoneInfo("Europe/Brussels")
     ).date()
 
 
 def now():
-
     return datetime.now(
         ZoneInfo("Europe/Brussels")
     ).isoformat()
@@ -166,7 +162,7 @@ def eur(value):
 
 
 # ============================================================
-# DATABASE CONNECTION
+# DATABASE
 # ============================================================
 
 @contextmanager
@@ -194,10 +190,6 @@ def database():
         db.close()
 
 
-# ============================================================
-# INITIALIZE DATABASE
-# ============================================================
-
 def initialize_database():
 
     with database() as db:
@@ -207,74 +199,55 @@ def initialize_database():
         CREATE TABLE IF NOT EXISTS requests (
 
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-
             owner TEXT NOT NULL,
-
             employee TEXT NOT NULL,
-
             department TEXT NOT NULL,
-
             purchase_date TEXT NOT NULL,
-
             category TEXT NOT NULL,
-
             purpose TEXT NOT NULL,
-
             advance INTEGER NOT NULL,
-
             status TEXT NOT NULL,
-
             total INTEGER,
-
             received INTEGER,
-
             reimbursement INTEGER,
-
             reimbursement_date TEXT,
-
             purchase_admin TEXT,
-
             purchase_approved TEXT,
-
             reimbursement_admin TEXT,
-
             reimbursement_approved TEXT,
-
             reason TEXT DEFAULT '',
-
             created TEXT NOT NULL
 
         );
 
-
         CREATE TABLE IF NOT EXISTS files (
 
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-
             request_id INTEGER NOT NULL,
-
             stage TEXT NOT NULL,
-
             filename TEXT NOT NULL,
-
             content BLOB NOT NULL
 
         );
 
-
         CREATE TABLE IF NOT EXISTS events (
 
             request_id INTEGER,
-
             actor TEXT,
-
             action TEXT,
-
             comment TEXT,
-
             event_date TEXT
 
         );
+
+        CREATE INDEX IF NOT EXISTS idx_requests_owner
+        ON requests(owner);
+
+        CREATE INDEX IF NOT EXISTS idx_requests_status
+        ON requests(status);
+
+        CREATE INDEX IF NOT EXISTS idx_files_request
+        ON files(request_id);
 
         """)
 
@@ -310,6 +283,20 @@ def get_request(request_id):
         ).fetchone()
 
 
+def count_status(status):
+
+    rows = get_rows(
+        """
+        SELECT COUNT(*) AS quantity
+        FROM requests
+        WHERE status=?
+        """,
+        (status,)
+    )
+
+    return rows[0]["quantity"]
+
+
 def add_event(
     db,
     request_id,
@@ -338,20 +325,6 @@ def add_event(
             now()
         )
     )
-
-
-def count_status(status):
-
-    rows = get_rows(
-        """
-        SELECT COUNT(*) AS quantity
-        FROM requests
-        WHERE status=?
-        """,
-        (status,)
-    )
-
-    return rows[0]["quantity"]
 
 
 # ============================================================
@@ -397,10 +370,7 @@ def show_files(request_id, stage):
         AND stage=?
         ORDER BY id
         """,
-        (
-            request_id,
-            stage
-        )
+        (request_id, stage)
     )
 
     if not files:
@@ -428,6 +398,61 @@ def finish(message):
     st.session_state["notice"] = message
 
     st.rerun()
+
+
+# ============================================================
+# SIDEBAR — EMPLOYEE / ADMIN
+# ============================================================
+
+with st.sidebar:
+
+    st.title("💳 Expenses")
+
+    st.caption(
+        "Purchase & Reimbursement Management"
+    )
+
+    st.divider()
+
+    page = st.radio(
+        "Navigation",
+        [
+            "👤 Employee",
+            "👑 Admin"
+        ]
+    )
+
+    st.divider()
+
+    st.info(
+        "Demo Mode\n\n"
+        "No password required."
+    )
+
+    if st.button(
+        "🔄 Refresh",
+        use_container_width=True
+    ):
+
+        st.rerun()
+
+    st.caption("SaW-X · Version 1.2")
+
+
+# ============================================================
+# SEPARATE DEMO IDENTITIES
+# ============================================================
+
+IS_ADMIN = page == "👑 Admin"
+
+if IS_ADMIN:
+
+    CURRENT_USER = "admin"
+
+else:
+
+    # Keep old demo requests visible to Employee
+    CURRENT_USER = "demo"
 
 
 # ============================================================
@@ -516,7 +541,7 @@ def reimbursement_information(r):
     )
 
     st.write(
-        "**Request Date**",
+        "**Reimbursement request date**",
         show_date(r["reimbursement_date"])
     )
 
@@ -575,8 +600,12 @@ def activity_history(request_id):
 
         for event in events:
 
+            event_time = datetime.fromisoformat(
+                event["event_date"]
+            ).strftime("%d/%m/%Y %H:%M")
+
             st.write(
-                f"**{show_date(event['event_date'])}**"
+                f"**{event_time}**"
                 f" · {event['actor']}"
                 f" · {event['action']}"
             )
@@ -693,15 +722,15 @@ def purchase_dialog():
 
     st.divider()
 
-    submit_col, cancel_col = st.columns([3, 1])
+    a, b = st.columns([3, 1])
 
-    submit = submit_col.button(
+    submit = a.button(
         "Submit Purchase Request",
         type="primary",
         use_container_width=True
     )
 
-    cancel = cancel_col.button(
+    cancel = b.button(
         "Cancel",
         use_container_width=True
     )
@@ -775,7 +804,7 @@ def purchase_dialog():
                     VALUES (?,?,?,?,?,?,?,?,?)
                     """,
                     (
-                        USER,
+                        CURRENT_USER,
                         employee.strip(),
                         department,
                         purchase_date.isoformat(),
@@ -828,7 +857,11 @@ def reimbursement_dialog(request_id):
 
     r = get_request(request_id)
 
-    if not r or r["status"] != "Ready":
+    if (
+        not r
+        or r["status"] != "Ready"
+        or r["owner"] != CURRENT_USER
+    ):
 
         st.warning(
             "This request is no longer available."
@@ -915,10 +948,26 @@ def reimbursement_dialog(request_id):
             f"{eur(-balance)}"
         )
 
+    original_balance = (
+        (r["total"] or 0)
+        - (r["received"] or 0)
+    )
+
+    if (
+        r["reimbursement"] is not None
+        and balance == original_balance
+    ):
+
+        default_amount = r["reimbursement"] / 100
+
+    else:
+
+        default_amount = max(0, balance) / 100
+
     amount = st.number_input(
         "Amount to reimburse (EUR)",
         min_value=0.0,
-        value=max(0, balance) / 100,
+        value=default_amount,
         step=1.0,
         format="%.2f",
         key=f"amount_{request_id}_{balance}"
@@ -1004,6 +1053,7 @@ def reimbursement_dialog(request_id):
                         reason=''
 
                     WHERE id=?
+                    AND owner=?
                     AND status='Ready'
                     """,
                     (
@@ -1012,7 +1062,8 @@ def reimbursement_dialog(request_id):
                         cents(amount),
                         reimbursement_date.isoformat(),
                         "Reimbursement pending",
-                        request_id
+                        request_id,
+                        CURRENT_USER
                     )
                 )
 
@@ -1052,20 +1103,29 @@ def reimbursement_dialog(request_id):
 
 
 # ============================================================
-# ADMIN REVIEW AND APPROVAL POPUP
+# VIEW / ADMIN APPROVAL POPUP
 # ============================================================
 
 @st.dialog(
     "Request Details",
     width="large"
 )
-def review_dialog(request_id, is_admin=False):
+def review_dialog(
+    request_id,
+    approval=False,
+    expected_status=None
+):
 
     r = get_request(request_id)
 
     if not r:
 
         st.error("Request not found.")
+        return
+
+    if not IS_ADMIN and r["owner"] != CURRENT_USER:
+
+        st.error("Access denied.")
         return
 
     purchase_information(r)
@@ -1076,8 +1136,12 @@ def review_dialog(request_id, is_admin=False):
 
     activity_history(request_id)
 
+    # Approval buttons only appear in approval tabs
+
     can_approve = (
-        is_admin
+        IS_ADMIN
+        and approval
+        and r["status"] == expected_status
         and r["status"] in [
             "Purchase pending",
             "Reimbursement pending"
@@ -1085,6 +1149,12 @@ def review_dialog(request_id, is_admin=False):
     )
 
     if not can_approve:
+
+        if approval:
+
+            st.warning(
+                "This request has already been processed."
+            )
 
         if st.button(
             "Close",
@@ -1107,7 +1177,8 @@ def review_dialog(request_id, is_admin=False):
 
         st.info(
             "Once approved, this request will "
-            "automatically move to Reimbursements."
+            "automatically appear in the applicant's "
+            "Reimbursements."
         )
 
     else:
@@ -1115,8 +1186,9 @@ def review_dialog(request_id, is_admin=False):
         st.subheader("Reimbursement Approval")
 
         st.info(
-            "Once approved, this request will "
-            "automatically move to History."
+            "Once approved, this request will remain "
+            "visible to the applicant and will also "
+            "appear in Admin History."
         )
 
     comment = st.text_area(
@@ -1191,7 +1263,7 @@ def review_dialog(request_id, is_admin=False):
                         AND status='Purchase pending'
                         """,
                         (
-                            ADMIN,
+                            ADMIN_NAME,
                             now(),
                             request_id
                         )
@@ -1201,7 +1273,7 @@ def review_dialog(request_id, is_admin=False):
 
                     message = (
                         f"PR-{request_id:04d} approved. "
-                        f"The employee can now complete "
+                        f"The applicant can now complete "
                         f"the reimbursement request."
                     )
 
@@ -1224,7 +1296,7 @@ def review_dialog(request_id, is_admin=False):
                         AND status='Reimbursement pending'
                         """,
                         (
-                            ADMIN,
+                            ADMIN_NAME,
                             now(),
                             request_id
                         )
@@ -1234,7 +1306,7 @@ def review_dialog(request_id, is_admin=False):
 
                     message = (
                         f"PR-{request_id:04d} approved "
-                        f"and moved to History."
+                        f"and recorded in History."
                     )
 
                 # ============================================
@@ -1291,7 +1363,7 @@ def review_dialog(request_id, is_admin=False):
 
                     message = (
                         f"PR-{request_id:04d} returned "
-                        f"to the employee for correction."
+                        f"to the applicant for correction."
                     )
 
                 if cursor.rowcount != 1:
@@ -1305,7 +1377,7 @@ def review_dialog(request_id, is_admin=False):
                 add_event(
                     db,
                     request_id,
-                    ADMIN,
+                    ADMIN_NAME,
                     action,
                     comment.strip()
                 )
@@ -1321,53 +1393,6 @@ def review_dialog(request_id, is_admin=False):
 
 
 # ============================================================
-# SIDEBAR
-# ============================================================
-
-with st.sidebar:
-
-    st.title("💳 Expenses")
-
-    st.caption(
-        "Purchase & Reimbursement Management"
-    )
-
-    st.divider()
-
-    page = st.radio(
-        "Navigation",
-        [
-            "👤 Employee",
-            "👑 Admin",
-            "📋 History"
-        ]
-    )
-
-    st.divider()
-
-    st.info(
-        "Demo Mode\n\n"
-        "No password required."
-    )
-
-    if st.button(
-        "🔄 Refresh",
-        use_container_width=True
-    ):
-
-        st.rerun()
-
-    st.caption("SaW-X · Version 1.1")
-
-
-# ============================================================
-# DETECT ADMIN MODE
-# ============================================================
-
-is_admin = page == "👑 Admin"
-
-
-# ============================================================
 # NOTIFICATIONS
 # ============================================================
 
@@ -1379,7 +1404,7 @@ if "notice" in st.session_state:
 
 
 # ============================================================
-# REQUEST COUNTERS
+# COUNTERS
 # ============================================================
 
 purchase_pending = count_status(
@@ -1390,33 +1415,210 @@ reimbursement_pending = count_status(
     "Reimbursement pending"
 )
 
-ready_count = count_status(
-    "Ready"
-)
-
 completed_count = count_status(
     "Completed"
 )
 
+ready_count = count_status(
+    "Ready"
+)
+
 
 # ============================================================
-# HISTORY PAGE
+# MAIN NAVIGATION
 # ============================================================
 
-if page == "📋 History":
+if IS_ADMIN:
 
-    st.title("📋 History")
+    st.title("💳 Expenses — Admin")
 
-    section = "History"
+    options = [
+        "Expenses",
+        "Reimbursements",
+        "Purchase Approvals",
+        "Reimbursement Approvals",
+        "History"
+    ]
+
+else:
+
+    st.title("💳 Expenses")
+
+    options = [
+        "Expenses",
+        "Reimbursements"
+    ]
+
+
+def section_label(option):
+
+    if option == "Purchase Approvals":
+
+        return f"Purchase Approvals ({purchase_pending})"
+
+    if option == "Reimbursement Approvals":
+
+        return (
+            f"Reimbursement Approvals "
+            f"({reimbursement_pending})"
+        )
+
+    return option
+
+
+left, right = st.columns([5, 1])
+
+with left:
+
+    section = st.segmented_control(
+        "Section",
+        options,
+        default="Expenses",
+        format_func=section_label,
+        label_visibility="collapsed",
+        key=f"navigation_{CURRENT_USER}"
+    )
+
+if not section:
+
+    section = "Expenses"
+
+
+# ============================================================
+# EXPENSES — PERSONAL REQUESTS ONLY
+# ============================================================
+
+if section == "Expenses":
+
+    with right:
+
+        if st.button(
+            "＋ Request a purchase",
+            type="primary",
+            use_container_width=True
+        ):
+
+            purchase_dialog()
 
     rows = get_rows(
         """
         SELECT *
         FROM requests
+
+        WHERE owner=?
+
+        AND status IN
+        (
+            'Purchase pending',
+            'Refused'
+        )
+
+        ORDER BY id DESC
+        """,
+        (CURRENT_USER,)
+    )
+
+
+# ============================================================
+# REIMBURSEMENTS — PERSONAL REQUESTS ONLY
+# APPROVED REQUESTS REMAIN VISIBLE
+# ============================================================
+
+elif section == "Reimbursements":
+
+    rows = get_rows(
+        """
+        SELECT *
+        FROM requests
+
+        WHERE owner=?
+
+        AND status IN
+        (
+            'Ready',
+            'Reimbursement pending',
+            'Completed'
+        )
+
+        ORDER BY
+
+            CASE status
+
+                WHEN 'Ready' THEN 1
+                WHEN 'Reimbursement pending' THEN 2
+                WHEN 'Completed' THEN 3
+
+            END,
+
+            id DESC
+        """,
+        (CURRENT_USER,)
+    )
+
+
+# ============================================================
+# PURCHASE APPROVALS — ALL PENDING PURCHASES
+# ============================================================
+
+elif IS_ADMIN and section == "Purchase Approvals":
+
+    rows = get_rows(
+        """
+        SELECT *
+        FROM requests
+
+        WHERE status='Purchase pending'
+
+        ORDER BY id DESC
+        """
+    )
+
+
+# ============================================================
+# REIMBURSEMENT APPROVALS — ALL PENDING REIMBURSEMENTS
+# ============================================================
+
+elif IS_ADMIN and section == "Reimbursement Approvals":
+
+    rows = get_rows(
+        """
+        SELECT *
+        FROM requests
+
+        WHERE status='Reimbursement pending'
+
+        ORDER BY id DESC
+        """
+    )
+
+
+# ============================================================
+# HISTORY — ADMIN ONLY
+# ============================================================
+
+elif IS_ADMIN and section == "History":
+
+    rows = get_rows(
+        """
+        SELECT *
+        FROM requests
+
         WHERE status='Completed'
+
         ORDER BY reimbursement_approved DESC
         """
     )
+
+else:
+
+    rows = []
+
+
+# ============================================================
+# ADMIN HISTORY DASHBOARD
+# ============================================================
+
+if IS_ADMIN and section == "History":
 
     total_expenses = sum(
         r["total"] or 0
@@ -1432,6 +1634,8 @@ if page == "📋 History":
         r["reimbursement"] or 0
         for r in rows
     )
+
+    st.write("")
 
     a, b, c, d = st.columns(4)
 
@@ -1457,162 +1661,6 @@ if page == "📋 History":
 
 
 # ============================================================
-# EMPLOYEE AND ADMIN PAGES
-# ============================================================
-
-else:
-
-    if is_admin:
-
-        st.title("💳 Expenses — Admin")
-
-        options = [
-            "Expenses",
-            "Reimbursements",
-            "Purchase Approvals",
-            "Reimbursement Approvals"
-        ]
-
-    else:
-
-        st.title("💳 Expenses")
-
-        options = [
-            "Expenses",
-            "Reimbursements"
-        ]
-
-    left, right = st.columns([5, 1])
-
-    with left:
-
-        section = st.segmented_control(
-            "Section",
-            options,
-            default="Expenses",
-            label_visibility="collapsed",
-            key=f"navigation_{page}"
-        )
-
-    if not section:
-
-        section = "Expenses"
-
-    # ========================================================
-    # EXPENSES
-    # ========================================================
-
-    if section == "Expenses":
-
-        with right:
-
-            if st.button(
-                "＋ Request a purchase",
-                type="primary",
-                use_container_width=True
-            ):
-
-                purchase_dialog()
-
-        rows = get_rows(
-            """
-            SELECT *
-            FROM requests
-            WHERE status IN
-            (
-                'Purchase pending',
-                'Refused'
-            )
-            ORDER BY id DESC
-            """
-        )
-
-    # ========================================================
-    # REIMBURSEMENTS
-    # ========================================================
-
-    elif section == "Reimbursements":
-
-        rows = get_rows(
-            """
-            SELECT *
-            FROM requests
-            WHERE status IN
-            (
-                'Ready',
-                'Reimbursement pending'
-            )
-            ORDER BY id DESC
-            """
-        )
-
-    # ========================================================
-    # PURCHASE APPROVALS
-    # ========================================================
-
-    elif section == "Purchase Approvals":
-
-        rows = get_rows(
-            """
-            SELECT *
-            FROM requests
-            WHERE status='Purchase pending'
-            ORDER BY id DESC
-            """
-        )
-
-    # ========================================================
-    # REIMBURSEMENT APPROVALS
-    # ========================================================
-
-    elif section == "Reimbursement Approvals":
-
-        rows = get_rows(
-            """
-            SELECT *
-            FROM requests
-            WHERE status='Reimbursement pending'
-            ORDER BY id DESC
-            """
-        )
-
-    else:
-
-        rows = []
-
-
-# ============================================================
-# ADMIN DASHBOARD
-# ============================================================
-
-if is_admin:
-
-    st.write("")
-
-    a, b, c, d = st.columns(4)
-
-    a.metric(
-        "Purchase Approvals",
-        purchase_pending
-    )
-
-    b.metric(
-        "Ready for Reimbursement",
-        ready_count
-    )
-
-    c.metric(
-        "Reimbursement Approvals",
-        reimbursement_pending
-    )
-
-    d.metric(
-        "Completed",
-        completed_count
-    )
-
-
-# ============================================================
 # SEARCH
 # ============================================================
 
@@ -1620,18 +1668,13 @@ st.divider()
 
 a, b = st.columns([3, 1])
 
-with a:
-
-    st.subheader(
-        f"{section} ({len(rows)})"
-    )
-
 with b:
 
     search = st.text_input(
         "Search",
         placeholder="Search request or employee",
-        label_visibility="collapsed"
+        label_visibility="collapsed",
+        key=f"search_{CURRENT_USER}_{section}"
     )
 
 if search.strip():
@@ -1648,6 +1691,12 @@ if search.strip():
             f"{r['purpose']}"
         ).lower()
     ]
+
+with a:
+
+    st.subheader(
+        f"{section} ({len(rows)})"
+    )
 
 
 # ============================================================
@@ -1675,14 +1724,134 @@ STATUS_LABELS = {
 
 
 # ============================================================
-# REQUEST TABLE
+# HISTORY TABLE
 # ============================================================
 
-if not rows:
+if section == "History" and IS_ADMIN:
 
-    st.info(
-        "No requests to display."
-    )
+    if not rows:
+
+        st.info(
+            "No approved reimbursements."
+        )
+
+    else:
+
+        widths = [
+            1.1,
+            1.5,
+            1.6,
+            1.3,
+            1.1,
+            1.1,
+            1.4,
+            1.0
+        ]
+
+        headings = [
+            "Request ID",
+            "Employee",
+            "Category",
+            "Approval Date",
+            "Total",
+            "Advance",
+            "Reimbursement",
+            "Action"
+        ]
+
+        headers = st.columns(widths)
+
+        for col, heading in zip(
+            headers,
+            headings
+        ):
+
+            col.markdown(
+                f"**{heading}**"
+            )
+
+        for r in rows:
+
+            with st.container(border=True):
+
+                cols = st.columns(widths)
+
+                cols[0].markdown(
+                    f"**PR-{r['id']:04d}**"
+                )
+
+                cols[1].write(
+                    r["employee"]
+                )
+
+                cols[1].caption(
+                    r["department"]
+                )
+
+                cols[2].write(
+                    r["category"]
+                )
+
+                cols[3].write(
+                    show_date(
+                        r["reimbursement_approved"]
+                    )
+                )
+
+                cols[4].write(
+                    eur(r["total"])
+                )
+
+                cols[5].write(
+                    eur(r["received"])
+                )
+
+                cols[6].markdown(
+                    f"**{eur(r['reimbursement'])}**"
+                )
+
+                if cols[7].button(
+                    "View",
+                    key=f"history_{r['id']}",
+                    use_container_width=True
+                ):
+
+                    review_dialog(
+                        r["id"],
+                        approval=False
+                    )
+
+
+# ============================================================
+# NORMAL REQUEST TABLE
+# ============================================================
+
+elif not rows:
+
+    if section == "Purchase Approvals":
+
+        st.info(
+            "No purchase requests awaiting approval."
+        )
+
+    elif section == "Reimbursement Approvals":
+
+        st.info(
+            "No reimbursements awaiting approval."
+        )
+
+    elif section == "Reimbursements":
+
+        st.info(
+            "Your approved purchases and reimbursement "
+            "requests will appear here."
+        )
+
+    else:
+
+        st.info(
+            "No purchase requests to display."
+        )
 
 else:
 
@@ -1723,9 +1892,17 @@ else:
 
             cols = st.columns(widths)
 
+            # ================================================
+            # REQUEST ID
+            # ================================================
+
             cols[0].markdown(
                 f"**PR-{r['id']:04d}**"
             )
+
+            # ================================================
+            # EMPLOYEE
+            # ================================================
 
             cols[1].write(
                 r["employee"]
@@ -1734,6 +1911,10 @@ else:
             cols[1].caption(
                 r["department"]
             )
+
+            # ================================================
+            # CATEGORY
+            # ================================================
 
             cols[2].write(
                 r["category"]
@@ -1751,6 +1932,10 @@ else:
                 purpose_preview
             )
 
+            # ================================================
+            # DATE
+            # ================================================
+
             display_date = (
                 r["reimbursement_date"]
                 or r["purchase_date"]
@@ -1759,6 +1944,10 @@ else:
             cols[3].write(
                 show_date(display_date)
             )
+
+            # ================================================
+            # AMOUNT
+            # ================================================
 
             if r["reimbursement"] is not None:
 
@@ -1808,18 +1997,32 @@ else:
                     r["reason"]
                 )
 
+            if r["status"] == "Completed":
+
+                cols[5].caption(
+                    show_date(
+                        r["reimbursement_approved"]
+                    )
+                )
+
             # ================================================
-            # APPROVED PURCHASE
-            # COMPLETE REIMBURSEMENT
+            # EMPLOYEE / ADMIN PERSONAL REIMBURSEMENT
             # ================================================
 
             if (
                 section == "Reimbursements"
                 and r["status"] == "Ready"
+                and r["owner"] == CURRENT_USER
             ):
 
+                action_label = (
+                    "Edit"
+                    if r["reason"]
+                    else "Complete"
+                )
+
                 if cols[6].button(
-                    "Complete",
+                    action_label,
                     key=f"claim_{r['id']}",
                     type="primary",
                     use_container_width=True
@@ -1830,32 +2033,53 @@ else:
                     )
 
             # ================================================
-            # ADMIN APPROVAL
-            # AVAILABLE IN ALL ADMIN TABS
+            # ADMIN PURCHASE APPROVAL
             # ================================================
 
             elif (
-                is_admin
-                and r["status"] in [
-                    "Purchase pending",
-                    "Reimbursement pending"
-                ]
+                IS_ADMIN
+                and section == "Purchase Approvals"
+                and r["status"] == "Purchase pending"
             ):
 
                 if cols[6].button(
                     "Review",
-                    key=f"review_{r['id']}",
+                    key=f"purchase_review_{r['id']}",
                     type="primary",
                     use_container_width=True
                 ):
 
                     review_dialog(
                         r["id"],
-                        is_admin=True
+                        approval=True,
+                        expected_status="Purchase pending"
                     )
 
             # ================================================
-            # EMPLOYEE OR HISTORY VIEW
+            # ADMIN REIMBURSEMENT APPROVAL
+            # ================================================
+
+            elif (
+                IS_ADMIN
+                and section == "Reimbursement Approvals"
+                and r["status"] == "Reimbursement pending"
+            ):
+
+                if cols[6].button(
+                    "Review",
+                    key=f"reimbursement_review_{r['id']}",
+                    type="primary",
+                    use_container_width=True
+                ):
+
+                    review_dialog(
+                        r["id"],
+                        approval=True,
+                        expected_status="Reimbursement pending"
+                    )
+
+            # ================================================
+            # VIEW ONLY
             # ================================================
 
             else:
@@ -1868,5 +2092,5 @@ else:
 
                     review_dialog(
                         r["id"],
-                        is_admin=False
+                        approval=False
                     )
