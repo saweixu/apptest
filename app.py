@@ -75,6 +75,18 @@ div.stButton > button[kind="primary"]:hover {
     padding: 18px;
 }
 
+.st-key-approve_button button {
+    background-color: #16803C !important;
+    border-color: #16803C !important;
+    color: white !important;
+}
+
+.st-key-reject_button button {
+    background-color: #DC2626 !important;
+    border-color: #DC2626 !important;
+    color: white !important;
+}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -84,6 +96,7 @@ div.stButton > button[kind="primary"]:hover {
 # ============================================================
 
 USER = "demo"
+
 ADMIN = "Demo Admin"
 
 DATABASE = "expenses.db"
@@ -111,16 +124,18 @@ CATEGORIES = [
 
 
 # ============================================================
-# DATE & MONEY
+# DATE AND MONEY
 # ============================================================
 
 def today():
+
     return datetime.now(
         ZoneInfo("Europe/Brussels")
     ).date()
 
 
 def now():
+
     return datetime.now(
         ZoneInfo("Europe/Brussels")
     ).isoformat()
@@ -325,6 +340,20 @@ def add_event(
     )
 
 
+def count_status(status):
+
+    rows = get_rows(
+        """
+        SELECT COUNT(*) AS quantity
+        FROM requests
+        WHERE status=?
+        """,
+        (status,)
+    )
+
+    return rows[0]["quantity"]
+
+
 # ============================================================
 # FILE MANAGEMENT
 # ============================================================
@@ -368,7 +397,10 @@ def show_files(request_id, stage):
         AND stage=?
         ORDER BY id
         """,
-        (request_id, stage)
+        (
+            request_id,
+            stage
+        )
     )
 
     if not files:
@@ -427,6 +459,7 @@ def purchase_information(r):
         st.write(r["category"])
 
     st.write("**Business Purpose**")
+
     st.text(r["purpose"])
 
     st.info(
@@ -823,7 +856,8 @@ def reimbursement_dialog(request_id):
 
     existing_files = get_rows(
         """
-        SELECT id FROM files
+        SELECT id
+        FROM files
         WHERE request_id=?
         AND stage='receipt'
         """,
@@ -1018,14 +1052,14 @@ def reimbursement_dialog(request_id):
 
 
 # ============================================================
-# ADMIN REVIEW POPUP
+# ADMIN REVIEW AND APPROVAL POPUP
 # ============================================================
 
 @st.dialog(
     "Request Details",
     width="large"
 )
-def review_dialog(request_id, approval=False):
+def review_dialog(request_id, is_admin=False):
 
     r = get_request(request_id)
 
@@ -1042,22 +1076,23 @@ def review_dialog(request_id, approval=False):
 
     activity_history(request_id)
 
-    if not approval:
+    can_approve = (
+        is_admin
+        and r["status"] in [
+            "Purchase pending",
+            "Reimbursement pending"
+        ]
+    )
 
-        if st.button("Close"):
+    if not can_approve:
+
+        if st.button(
+            "Close",
+            use_container_width=True
+        ):
 
             st.rerun()
 
-        return
-
-    if r["status"] not in [
-        "Purchase pending",
-        "Reimbursement pending"
-    ]:
-
-        st.warning(
-            "This request has already been processed."
-        )
         return
 
     is_purchase = (
@@ -1070,32 +1105,55 @@ def review_dialog(request_id, approval=False):
 
         st.subheader("Purchase Approval")
 
+        st.info(
+            "Once approved, this request will "
+            "automatically move to Reimbursements."
+        )
+
     else:
 
         st.subheader("Reimbursement Approval")
 
+        st.info(
+            "Once approved, this request will "
+            "automatically move to History."
+        )
+
     comment = st.text_area(
         "Comment / Reason for rejection",
-        placeholder="Enter your comment here"
+        placeholder="Enter your comment here",
+        height=100,
+        key=f"comment_{request_id}"
+    )
+
+    st.caption(
+        "A reason is required when rejecting a request."
     )
 
     a, b, c = st.columns(3)
 
-    approve = a.button(
-        "✅ Approve",
-        type="primary",
-        use_container_width=True
-    )
+    with a:
 
-    reject = b.button(
-        "❌ Reject",
-        use_container_width=True
-    )
+        approve = st.button(
+            "✓ Approve",
+            key="approve_button",
+            use_container_width=True
+        )
 
-    cancel = c.button(
-        "Cancel",
-        use_container_width=True
-    )
+    with b:
+
+        reject = st.button(
+            "✕ Reject",
+            key="reject_button",
+            use_container_width=True
+        )
+
+    with c:
+
+        cancel = st.button(
+            "Cancel",
+            use_container_width=True
+        )
 
     if cancel:
 
@@ -1114,88 +1172,133 @@ def review_dialog(request_id, approval=False):
 
             with database() as db:
 
-                if approve:
+                # ============================================
+                # APPROVE PURCHASE
+                # ============================================
 
-                    if is_purchase:
-
-                        cursor = db.execute(
-                            """
-                            UPDATE requests SET
-
-                                status='Ready',
-                                purchase_admin=?,
-                                purchase_approved=?,
-                                reason=''
-
-                            WHERE id=?
-                            AND status='Purchase pending'
-                            """,
-                            (
-                                ADMIN,
-                                now(),
-                                request_id
-                            )
-                        )
-
-                        action = "Purchase approved"
-
-                    else:
-
-                        cursor = db.execute(
-                            """
-                            UPDATE requests SET
-
-                                status='Completed',
-                                reimbursement_admin=?,
-                                reimbursement_approved=?,
-                                reason=''
-
-                            WHERE id=?
-                            AND status='Reimbursement pending'
-                            """,
-                            (
-                                ADMIN,
-                                now(),
-                                request_id
-                            )
-                        )
-
-                        action = "Reimbursement approved"
-
-                else:
-
-                    if is_purchase:
-
-                        new_status = "Refused"
-                        action = "Purchase rejected"
-
-                    else:
-
-                        new_status = "Ready"
-                        action = "Reimbursement rejected"
+                if approve and is_purchase:
 
                     cursor = db.execute(
                         """
                         UPDATE requests SET
 
-                            status=?,
+                            status='Ready',
+                            purchase_admin=?,
+                            purchase_approved=?,
+                            reason=''
+
+                        WHERE id=?
+                        AND status='Purchase pending'
+                        """,
+                        (
+                            ADMIN,
+                            now(),
+                            request_id
+                        )
+                    )
+
+                    action = "Purchase approved"
+
+                    message = (
+                        f"PR-{request_id:04d} approved. "
+                        f"The employee can now complete "
+                        f"the reimbursement request."
+                    )
+
+                # ============================================
+                # APPROVE REIMBURSEMENT
+                # ============================================
+
+                elif approve and not is_purchase:
+
+                    cursor = db.execute(
+                        """
+                        UPDATE requests SET
+
+                            status='Completed',
+                            reimbursement_admin=?,
+                            reimbursement_approved=?,
+                            reason=''
+
+                        WHERE id=?
+                        AND status='Reimbursement pending'
+                        """,
+                        (
+                            ADMIN,
+                            now(),
+                            request_id
+                        )
+                    )
+
+                    action = "Reimbursement approved"
+
+                    message = (
+                        f"PR-{request_id:04d} approved "
+                        f"and moved to History."
+                    )
+
+                # ============================================
+                # REJECT PURCHASE
+                # ============================================
+
+                elif reject and is_purchase:
+
+                    cursor = db.execute(
+                        """
+                        UPDATE requests SET
+
+                            status='Refused',
                             reason=?
 
                         WHERE id=?
-                        AND status=?
+                        AND status='Purchase pending'
                         """,
                         (
-                            new_status,
                             comment.strip(),
-                            request_id,
-                            r["status"]
+                            request_id
                         )
+                    )
+
+                    action = "Purchase rejected"
+
+                    message = (
+                        f"PR-{request_id:04d} rejected."
+                    )
+
+                # ============================================
+                # REJECT REIMBURSEMENT
+                # ============================================
+
+                else:
+
+                    cursor = db.execute(
+                        """
+                        UPDATE requests SET
+
+                            status='Ready',
+                            reason=?
+
+                        WHERE id=?
+                        AND status='Reimbursement pending'
+                        """,
+                        (
+                            comment.strip(),
+                            request_id
+                        )
+                    )
+
+                    action = "Reimbursement rejected"
+
+                    message = (
+                        f"PR-{request_id:04d} returned "
+                        f"to the employee for correction."
                     )
 
                 if cursor.rowcount != 1:
 
                     st.error(
-                        "This request was already processed."
+                        "This request has already "
+                        "been processed."
                     )
                     return
 
@@ -1214,9 +1317,7 @@ def review_dialog(request_id, approval=False):
             )
             return
 
-        finish(
-            f"PR-{request_id:04d} — {action}."
-        )
+        finish(message)
 
 
 # ============================================================
@@ -1256,7 +1357,14 @@ with st.sidebar:
 
         st.rerun()
 
-    st.caption("SaW-X · Version 1.0")
+    st.caption("SaW-X · Version 1.1")
+
+
+# ============================================================
+# DETECT ADMIN MODE
+# ============================================================
+
+is_admin = page == "👑 Admin"
 
 
 # ============================================================
@@ -1273,20 +1381,6 @@ if "notice" in st.session_state:
 # ============================================================
 # REQUEST COUNTERS
 # ============================================================
-
-def count_status(status):
-
-    rows = get_rows(
-        """
-        SELECT COUNT(*) AS quantity
-        FROM requests
-        WHERE status=?
-        """,
-        (status,)
-    )
-
-    return rows[0]["quantity"]
-
 
 purchase_pending = count_status(
     "Purchase pending"
@@ -1306,10 +1400,8 @@ completed_count = count_status(
 
 
 # ============================================================
-# MAIN PAGE
+# HISTORY PAGE
 # ============================================================
-
-approval_mode = False
 
 if page == "📋 History":
 
@@ -1363,9 +1455,14 @@ if page == "📋 History":
         eur(total_reimbursements)
     )
 
+
+# ============================================================
+# EMPLOYEE AND ADMIN PAGES
+# ============================================================
+
 else:
 
-    if page == "👑 Admin":
+    if is_admin:
 
         st.title("💳 Expenses — Admin")
 
@@ -1401,6 +1498,10 @@ else:
 
         section = "Expenses"
 
+    # ========================================================
+    # EXPENSES
+    # ========================================================
+
     if section == "Expenses":
 
         with right:
@@ -1426,6 +1527,10 @@ else:
             """
         )
 
+    # ========================================================
+    # REIMBURSEMENTS
+    # ========================================================
+
     elif section == "Reimbursements":
 
         rows = get_rows(
@@ -1441,9 +1546,11 @@ else:
             """
         )
 
-    elif section == "Purchase Approvals":
+    # ========================================================
+    # PURCHASE APPROVALS
+    # ========================================================
 
-        approval_mode = True
+    elif section == "Purchase Approvals":
 
         rows = get_rows(
             """
@@ -1454,9 +1561,11 @@ else:
             """
         )
 
-    elif section == "Reimbursement Approvals":
+    # ========================================================
+    # REIMBURSEMENT APPROVALS
+    # ========================================================
 
-        approval_mode = True
+    elif section == "Reimbursement Approvals":
 
         rows = get_rows(
             """
@@ -1476,7 +1585,7 @@ else:
 # ADMIN DASHBOARD
 # ============================================================
 
-if page == "👑 Admin":
+if is_admin:
 
     st.write("")
 
@@ -1548,13 +1657,13 @@ if search.strip():
 STATUS_LABELS = {
 
     "Purchase pending":
-        "🟠 Pending",
+        "🟠 Pending approval",
 
     "Ready":
-        "🟢 Ready to claim",
+        "🟢 Purchase approved",
 
     "Reimbursement pending":
-        "🟠 Pending",
+        "🟠 Pending approval",
 
     "Refused":
         "🔴 Refused",
@@ -1671,18 +1780,38 @@ else:
                     "Advance requested"
                 )
 
-            cols[5].write(
-                STATUS_LABELS.get(
-                    r["status"],
-                    r["status"]
+            # ================================================
+            # STATUS
+            # ================================================
+
+            if (
+                r["status"] == "Ready"
+                and r["reason"]
+            ):
+
+                cols[5].write(
+                    "🔴 Correction required"
                 )
-            )
+
+            else:
+
+                cols[5].write(
+                    STATUS_LABELS.get(
+                        r["status"],
+                        r["status"]
+                    )
+                )
 
             if r["reason"]:
 
                 cols[5].caption(
                     r["reason"]
                 )
+
+            # ================================================
+            # APPROVED PURCHASE
+            # COMPLETE REIMBURSEMENT
+            # ================================================
 
             if (
                 section == "Reimbursements"
@@ -1700,7 +1829,18 @@ else:
                         r["id"]
                     )
 
-            elif approval_mode:
+            # ================================================
+            # ADMIN APPROVAL
+            # AVAILABLE IN ALL ADMIN TABS
+            # ================================================
+
+            elif (
+                is_admin
+                and r["status"] in [
+                    "Purchase pending",
+                    "Reimbursement pending"
+                ]
+            ):
 
                 if cols[6].button(
                     "Review",
@@ -1711,8 +1851,12 @@ else:
 
                     review_dialog(
                         r["id"],
-                        approval=True
+                        is_admin=True
                     )
+
+            # ================================================
+            # EMPLOYEE OR HISTORY VIEW
+            # ================================================
 
             else:
 
@@ -1724,5 +1868,5 @@ else:
 
                     review_dialog(
                         r["id"],
-                        approval=False
+                        is_admin=False
                     )
