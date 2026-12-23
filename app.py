@@ -1,10 +1,13 @@
 import streamlit as st
 import sqlite3
+import pymupdf as fitz
 
-from contextlib import contextmanager
+from pathlib import Path
 from datetime import datetime
 from decimal import Decimal
+from contextlib import contextmanager
 from zoneinfo import ZoneInfo
+from html import escape
 
 
 # ============================================================
@@ -99,6 +102,10 @@ DATABASE = "expenses.db"
 
 ADMIN_NAME = "Demo Admin"
 
+PDF_TEMPLATE = Path(__file__).with_name(
+    "Athina_Logistics_Employee_Reimbursement.pdf"
+)
+
 DEPARTMENTS = [
     "CEO",
     "CFO",
@@ -117,6 +124,15 @@ CATEGORIES = [
     "Office purchase",
     "Marketing expense",
     "Customs penalty",
+    "Customs Clearance Service Fee",
+    "Other"
+]
+
+ATTACHMENT_TYPES = [
+    "Receipts",
+    "Invoices",
+    "Tickets",
+    "Hotel Bill",
     "Other"
 ]
 
@@ -126,12 +142,14 @@ CATEGORIES = [
 # ============================================================
 
 def today():
+
     return datetime.now(
         ZoneInfo("Europe/Brussels")
     ).date()
 
 
 def now():
+
     return datetime.now(
         ZoneInfo("Europe/Brussels")
     ).isoformat()
@@ -161,8 +179,13 @@ def eur(value):
     return f"€{(value or 0) / 100:,.2f}"
 
 
+def money_pdf(value):
+
+    return f"{(value or 0) / 100:,.2f}"
+
+
 # ============================================================
-# DATABASE
+# DATABASE CONNECTION
 # ============================================================
 
 @contextmanager
@@ -190,6 +213,10 @@ def database():
         db.close()
 
 
+# ============================================================
+# INITIALIZE DATABASE
+# ============================================================
+
 def initialize_database():
 
     with database() as db:
@@ -202,6 +229,7 @@ def initialize_database():
             owner TEXT NOT NULL,
             employee TEXT NOT NULL,
             department TEXT NOT NULL,
+            position TEXT DEFAULT '',
             purchase_date TEXT NOT NULL,
             category TEXT NOT NULL,
             purpose TEXT NOT NULL,
@@ -211,6 +239,7 @@ def initialize_database():
             received INTEGER,
             reimbursement INTEGER,
             reimbursement_date TEXT,
+            attachment_types TEXT DEFAULT '',
             purchase_admin TEXT,
             purchase_approved TEXT,
             reimbursement_admin TEXT,
@@ -250,6 +279,33 @@ def initialize_database():
         ON files(request_id);
 
         """)
+
+        # Upgrade previous database versions
+
+        existing_columns = {
+            row["name"]
+            for row in db.execute(
+                "PRAGMA table_info(requests)"
+            ).fetchall()
+        }
+
+        if "position" not in existing_columns:
+
+            db.execute(
+                """
+                ALTER TABLE requests
+                ADD COLUMN position TEXT DEFAULT ''
+                """
+            )
+
+        if "attachment_types" not in existing_columns:
+
+            db.execute(
+                """
+                ALTER TABLE requests
+                ADD COLUMN attachment_types TEXT DEFAULT ''
+                """
+            )
 
 
 initialize_database()
@@ -390,6 +446,627 @@ def show_files(request_id, stage):
 
 
 # ============================================================
+# PDF REFERENCE NUMBER
+# ============================================================
+
+def get_reference(r):
+
+    claim_date = datetime.fromisoformat(
+        r["reimbursement_date"]
+    )
+
+    return (
+        f"ATH-ER-{claim_date.year}-"
+        f"{r['id']:03d}"
+    )
+
+
+# ============================================================
+# PDF EXPORT
+# ============================================================
+
+def pdf_text(value):
+
+    if value is None:
+        return ""
+
+    return escape(str(value)).replace(
+        "\n",
+        "<br>"
+    )
+
+
+def generate_pdf(request):
+
+    r = dict(request)
+
+    if r["status"] != "Completed":
+
+        raise ValueError(
+            "Only approved requests can be exported."
+        )
+
+    if not PDF_TEMPLATE.exists():
+
+        raise FileNotFoundError(
+            "Athina_Logistics_Employee_Reimbursement.pdf "
+            "is missing from the GitHub repository."
+        )
+
+    reference = get_reference(r)
+
+    claim_date = datetime.fromisoformat(
+        r["reimbursement_date"]
+    )
+
+    months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December"
+    ]
+
+    claim_month = (
+        f"{months[claim_date.month - 1]} "
+        f"{claim_date.year}"
+    )
+
+    categories = [
+        item.strip().lower()
+        for item in r["category"].split(",")
+    ]
+
+    attachments = [
+        item.strip().lower()
+        for item in (
+            r.get("attachment_types") or ""
+        ).split(",")
+        if item.strip()
+    ]
+
+    known_categories = [
+        item.lower()
+        for item in CATEGORIES
+        if item != "Other"
+    ]
+
+    other_categories = [
+        item.strip()
+        for item in r["category"].split(",")
+        if item.strip().lower() not in known_categories
+    ]
+
+    def category_mark(name):
+
+        selected = name.lower() in categories
+
+        if name == "Other":
+            selected = bool(other_categories)
+
+        if selected:
+
+            return (
+                '<span class="checked">[X]</span>'
+            )
+
+        return '<span class="unchecked">[ ]</span>'
+
+    def attachment_mark(name):
+
+        if name.lower() in attachments:
+
+            return (
+                '<span class="checked">[X]</span>'
+            )
+
+        return '<span class="unchecked">[ ]</span>'
+
+    employee = pdf_text(r["employee"])
+    department = pdf_text(r["department"])
+    position = pdf_text(r.get("position") or "")
+    purpose = pdf_text(r["purpose"])
+
+    other_text = pdf_text(
+        ", ".join(other_categories)
+    )
+
+    claim_day = show_date(
+        r["reimbursement_date"]
+    )
+
+    approval_day = show_date(
+        r["reimbursement_approved"]
+    )
+
+    purchase_day = show_date(
+        r["purchase_date"]
+    )
+
+    purchase_approval_day = show_date(
+        r["purchase_approved"]
+    )
+
+    total = money_pdf(r["total"])
+    received = money_pdf(r["received"])
+    reimbursement = money_pdf(r["reimbursement"])
+    advance_requested = money_pdf(r["advance"])
+
+    approver = pdf_text(
+        r["reimbursement_admin"]
+    )
+
+    request_id = f"PR-{r['id']:04d}"
+
+    return_amount = max(
+        0,
+        (r["received"] or 0) - (r["total"] or 0)
+    )
+
+    adjustment = (
+        (r["reimbursement"] or 0)
+        - max(
+            0,
+            (r["total"] or 0)
+            - (r["received"] or 0)
+        )
+    )
+
+    extra_summary = ""
+
+    if return_amount:
+
+        extra_summary += f"""
+        <tr>
+            <td>Excess advance to return (EUR)</td>
+            <td class="amount">
+                {money_pdf(return_amount)}
+            </td>
+        </tr>
+        """
+
+    if adjustment:
+
+        extra_summary += f"""
+        <tr>
+            <td>Manual adjustment (EUR)</td>
+            <td class="amount">
+                {money_pdf(adjustment)}
+            </td>
+        </tr>
+        """
+
+    # Generate a clean, non-editable PDF.
+    # Only the logo area is copied from the original template.
+    # Sample values and existing signatures are not reused.
+
+    output = fitz.open()
+
+    try:
+
+        page = output.new_page(
+            width=595,
+            height=842
+        )
+
+        # Extract the original header logo area when available
+
+        logo_inserted = False
+
+        with fitz.open(str(PDF_TEMPLATE)) as template:
+
+            source = template[0]
+
+            title_matches = source.search_for(
+                "Athina Logistics"
+            )
+
+            section_matches = source.search_for(
+                "1. Employee Information"
+            )
+
+            if title_matches and section_matches:
+
+                title_box = min(
+                    title_matches,
+                    key=lambda box: box.y0
+                )
+
+                section_box = min(
+                    section_matches,
+                    key=lambda box: box.y0
+                )
+
+                logo_rect = fitz.Rect(
+                    0,
+                    0,
+                    max(0, title_box.x0 - 5),
+                    max(0, section_box.y0 - 8)
+                )
+
+                if (
+                    logo_rect.width > 30
+                    and logo_rect.height > 15
+                ):
+
+                    logo_pix = source.get_pixmap(
+                        matrix=fitz.Matrix(2, 2),
+                        clip=logo_rect,
+                        alpha=False,
+                        annots=False
+                    )
+
+                    page.insert_image(
+                        fitz.Rect(26, 15, 145, 75),
+                        stream=logo_pix.tobytes("png"),
+                        keep_proportion=True
+                    )
+
+                    logo_inserted = True
+
+        # PDF header
+
+        header_x = 150 if logo_inserted else 32
+
+        page.insert_text(
+            (header_x, 35),
+            "Athina Logistics",
+            fontsize=17,
+            fontname="hebo",
+            color=(0.10, 0.19, 0.36)
+        )
+
+        page.insert_text(
+            (header_x, 54),
+            "Employee Expense Reimbursement Form",
+            fontsize=10,
+            fontname="helv",
+            color=(0.15, 0.15, 0.15)
+        )
+
+        page.insert_text(
+            (435, 29),
+            "Reference No.",
+            fontsize=9,
+            fontname="helv",
+            color=(0.3, 0.3, 0.3)
+        )
+
+        page.insert_text(
+            (435, 47),
+            reference,
+            fontsize=11,
+            fontname="hebo",
+            color=(0.10, 0.19, 0.36)
+        )
+
+        page.insert_text(
+            (435, 63),
+            request_id,
+            fontsize=8,
+            color=(0.35, 0.35, 0.35)
+        )
+
+        page.draw_line(
+            (30, 78),
+            (565, 78),
+            color=(0.13, 0.25, 0.47),
+            width=1.2
+        )
+
+        # PDF body
+
+        css = """
+        body {
+            font-family: sans-serif;
+            font-size: 10pt;
+            color: #172033;
+            margin: 0;
+            padding: 0;
+        }
+
+        h2 {
+            font-size: 11pt;
+            color: #17365D;
+            margin-top: 9pt;
+            margin-bottom: 5pt;
+            padding: 4pt;
+            background-color: #EDF2F8;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 3pt;
+        }
+
+        td {
+            padding: 4pt;
+            vertical-align: middle;
+        }
+
+        .label {
+            width: 34%;
+            font-weight: bold;
+        }
+
+        .field {
+            border-bottom: 0.6pt solid #C8D1DD;
+        }
+
+        .purpose {
+            border: 0.7pt solid #CBD5E1;
+            padding: 7pt;
+            min-height: 36pt;
+        }
+
+        .checked {
+            color: #163D75;
+            font-weight: bold;
+        }
+
+        .unchecked {
+            color: #555555;
+        }
+
+        .amount {
+            width: 36%;
+            text-align: right;
+            font-weight: bold;
+        }
+
+        .summary td {
+            border-bottom: 0.6pt solid #D7DEE8;
+        }
+
+        .final {
+            background-color: #EDF2F8;
+            color: #17365D;
+            font-weight: bold;
+        }
+
+        .small {
+            font-size: 8pt;
+            color: #526174;
+        }
+
+        .signature {
+            padding-top: 12pt;
+            padding-bottom: 10pt;
+        }
+        """
+
+        html = f"""
+
+        <h2>1. Employee Information</h2>
+
+        <table>
+
+            <tr>
+                <td class="label">Employee Name</td>
+                <td class="field">{employee}</td>
+            </tr>
+
+            <tr>
+                <td class="label">Department</td>
+                <td class="field">{department}</td>
+            </tr>
+
+            <tr>
+                <td class="label">Position</td>
+                <td class="field">{position}</td>
+            </tr>
+
+            <tr>
+                <td class="label">Claim Month</td>
+                <td class="field">{claim_month}</td>
+            </tr>
+
+            <tr>
+                <td class="label">Date</td>
+                <td class="field">{claim_day}</td>
+            </tr>
+
+        </table>
+
+        <h2>2. Reimbursement Category</h2>
+
+        <table>
+
+            <tr>
+                <td>
+                    {category_mark("Travel expense")}
+                    Travel Expense
+                </td>
+                <td>
+                    {category_mark("Meal")}
+                    Meal / Hospitality
+                </td>
+            </tr>
+
+            <tr>
+                <td>
+                    {category_mark("Hotel")}
+                    Hotel
+                </td>
+                <td>
+                    {category_mark("Office purchase")}
+                    Office Purchase
+                </td>
+            </tr>
+
+            <tr>
+                <td>
+                    {category_mark("Gift purchase")}
+                    Gift Purchase
+                </td>
+                <td>
+                    {category_mark("Marketing expense")}
+                    Marketing Expense
+                </td>
+            </tr>
+
+            <tr>
+                <td>
+                    {category_mark("Duties prepayment")}
+                    Duties Prepayment
+                </td>
+                <td>
+                    {category_mark("Customs penalty")}
+                    Customs Penalty / Fine
+                </td>
+            </tr>
+
+            <tr>
+                <td>
+                    {category_mark("Truck service fee")}
+                    Truck Service Fee
+                </td>
+                <td>
+                    {category_mark("Customs Clearance Service Fee")}
+                    Customs Clearance Service Fee
+                </td>
+            </tr>
+
+            <tr>
+                <td colspan="2">
+                    {category_mark("Other")}
+                    Other {other_text}
+                </td>
+            </tr>
+
+        </table>
+
+        <h2>3. Business Purpose</h2>
+
+        <div class="purpose">
+            {purpose}
+        </div>
+
+        <h2>4. Attachments</h2>
+
+        <table>
+            <tr>
+                <td>{attachment_mark("Receipts")} Receipts</td>
+                <td>{attachment_mark("Invoices")} Invoices</td>
+                <td>{attachment_mark("Tickets")} Tickets</td>
+                <td>{attachment_mark("Hotel Bill")} Hotel Bill</td>
+                <td>{attachment_mark("Other")} Other</td>
+            </tr>
+        </table>
+
+        <h2>5. Summary</h2>
+
+        <table class="summary">
+
+            <tr>
+                <td>Total Amount (EUR)</td>
+                <td class="amount">{total}</td>
+            </tr>
+
+            <tr>
+                <td>Advance Received (EUR)</td>
+                <td class="amount">{received}</td>
+            </tr>
+
+            {extra_summary}
+
+            <tr class="final">
+                <td>Amount to Reimburse (EUR)</td>
+                <td class="amount">{reimbursement}</td>
+            </tr>
+
+        </table>
+
+        <h2>6. Approval</h2>
+
+        <table>
+
+            <tr>
+                <td class="signature">
+                    Employee Signature: __________________
+                </td>
+                <td>
+                    Date: {claim_day}
+                </td>
+            </tr>
+
+            <tr>
+                <td class="signature">
+                    CEO: QIAO Xuepeng
+                    &nbsp; Signature: ______________
+                </td>
+                <td>
+                    Date: ______________
+                </td>
+            </tr>
+
+        </table>
+
+        <div class="small">
+            Purchase request: {purchase_day}
+            &nbsp; | &nbsp;
+            Purchase approved: {purchase_approval_day}
+            &nbsp; | &nbsp;
+            Advance requested: EUR {advance_requested}
+            <br>
+            Reimbursement approved by {approver}
+            on {approval_day}.
+        </div>
+
+        """
+
+        result = page.insert_htmlbox(
+            fitz.Rect(30, 83, 565, 793),
+            html,
+            css=css,
+            scale_low=0
+        )
+
+        if result[0] < 0:
+
+            raise ValueError(
+                "Unable to fit PDF content."
+            )
+
+        page.draw_line(
+            (30, 804),
+            (565, 804),
+            color=(0.75, 0.78, 0.82),
+            width=0.6
+        )
+
+        page.insert_text(
+            (320, 820),
+            "Athina Logistics Internal Reimbursement Form",
+            fontsize=9,
+            color=(0.35, 0.35, 0.35)
+        )
+
+        output.set_metadata({
+            "title": reference,
+            "author": "Athina Logistics",
+            "subject": "Employee Expense Reimbursement"
+        })
+
+        return output.tobytes(
+            garbage=4,
+            deflate=True
+        )
+
+    finally:
+
+        output.close()
+
+
+# ============================================================
 # NOTIFICATION
 # ============================================================
 
@@ -401,7 +1078,7 @@ def finish(message):
 
 
 # ============================================================
-# SIDEBAR — EMPLOYEE / ADMIN
+# SIDEBAR
 # ============================================================
 
 with st.sidebar:
@@ -436,11 +1113,11 @@ with st.sidebar:
 
         st.rerun()
 
-    st.caption("SaW-X · Version 1.2")
+    st.caption("SaW-X · Version 1.3")
 
 
 # ============================================================
-# SEPARATE DEMO IDENTITIES
+# DEMO IDENTITIES
 # ============================================================
 
 IS_ADMIN = page == "👑 Admin"
@@ -451,7 +1128,6 @@ if IS_ADMIN:
 
 else:
 
-    # Keep old demo requests visible to Employee
     CURRENT_USER = "demo"
 
 
@@ -471,6 +1147,9 @@ def purchase_information(r):
 
         st.write("**Employee Name**")
         st.write(r["employee"])
+
+        st.write("**Position**")
+        st.write(r["position"] or "-")
 
         st.write("**Purchase Date**")
         st.write(show_date(r["purchase_date"]))
@@ -543,6 +1222,11 @@ def reimbursement_information(r):
     st.write(
         "**Reimbursement request date**",
         show_date(r["reimbursement_date"])
+    )
+
+    st.write(
+        "**Attachment Type**",
+        r["attachment_types"] or "-"
     )
 
     balance = (
@@ -641,7 +1325,14 @@ def purchase_dialog():
         placeholder="Select department"
     )
 
-    purchase_date = st.date_input(
+    a, b = st.columns(2)
+
+    position = a.text_input(
+        "Position",
+        placeholder="Enter job title"
+    )
+
+    purchase_date = b.date_input(
         "Date",
         value=today(),
         format="DD/MM/YYYY"
@@ -794,6 +1485,7 @@ def purchase_dialog():
                         owner,
                         employee,
                         department,
+                        position,
                         purchase_date,
                         category,
                         purpose,
@@ -801,12 +1493,13 @@ def purchase_dialog():
                         status,
                         created
                     )
-                    VALUES (?,?,?,?,?,?,?,?,?)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         CURRENT_USER,
                         employee.strip(),
                         department,
+                        position.strip(),
                         purchase_date.isoformat(),
                         ", ".join(selected),
                         purpose.strip(),
@@ -873,6 +1566,21 @@ def reimbursement_dialog(request_id):
     st.divider()
 
     st.subheader("1. Receipt / Invoice Upload")
+
+    previous_types = [
+        item.strip()
+        for item in (
+            r["attachment_types"] or ""
+        ).split(",")
+        if item.strip() in ATTACHMENT_TYPES
+    ]
+
+    attachment_types = st.multiselect(
+        "Attachment Type",
+        ATTACHMENT_TYPES,
+        default=previous_types,
+        key=f"attachment_types_{request_id}"
+    )
 
     uploads = st.file_uploader(
         "Upload receipts or invoices",
@@ -1008,6 +1716,13 @@ def reimbursement_dialog(request_id):
 
     if submit:
 
+        if not attachment_types:
+
+            st.error(
+                "Please select an attachment type."
+            )
+            return
+
         if total <= 0:
 
             st.error(
@@ -1049,6 +1764,7 @@ def reimbursement_dialog(request_id):
                         received=?,
                         reimbursement=?,
                         reimbursement_date=?,
+                        attachment_types=?,
                         status=?,
                         reason=''
 
@@ -1061,6 +1777,7 @@ def reimbursement_dialog(request_id):
                         cents(received),
                         cents(amount),
                         reimbursement_date.isoformat(),
+                        ", ".join(attachment_types),
                         "Reimbursement pending",
                         request_id,
                         CURRENT_USER
@@ -1103,7 +1820,7 @@ def reimbursement_dialog(request_id):
 
 
 # ============================================================
-# VIEW / ADMIN APPROVAL POPUP
+# ADMIN REVIEW POPUP
 # ============================================================
 
 @st.dialog(
@@ -1135,8 +1852,6 @@ def review_dialog(
         reimbursement_information(r)
 
     activity_history(request_id)
-
-    # Approval buttons only appear in approval tabs
 
     can_approve = (
         IS_ADMIN
@@ -1177,8 +1892,7 @@ def review_dialog(
 
         st.info(
             "Once approved, this request will "
-            "automatically appear in the applicant's "
-            "Reimbursements."
+            "appear in the applicant's Reimbursements."
         )
 
     else:
@@ -1204,28 +1918,22 @@ def review_dialog(
 
     a, b, c = st.columns(3)
 
-    with a:
+    approve = a.button(
+        "✓ Approve",
+        key="approve_button",
+        use_container_width=True
+    )
 
-        approve = st.button(
-            "✓ Approve",
-            key="approve_button",
-            use_container_width=True
-        )
+    reject = b.button(
+        "✕ Reject",
+        key="reject_button",
+        use_container_width=True
+    )
 
-    with b:
-
-        reject = st.button(
-            "✕ Reject",
-            key="reject_button",
-            use_container_width=True
-        )
-
-    with c:
-
-        cancel = st.button(
-            "Cancel",
-            use_container_width=True
-        )
+    cancel = c.button(
+        "Cancel",
+        use_container_width=True
+    )
 
     if cancel:
 
@@ -1243,10 +1951,6 @@ def review_dialog(
         try:
 
             with database() as db:
-
-                # ============================================
-                # APPROVE PURCHASE
-                # ============================================
 
                 if approve and is_purchase:
 
@@ -1277,10 +1981,6 @@ def review_dialog(
                         f"the reimbursement request."
                     )
 
-                # ============================================
-                # APPROVE REIMBURSEMENT
-                # ============================================
-
                 elif approve and not is_purchase:
 
                     cursor = db.execute(
@@ -1309,10 +2009,6 @@ def review_dialog(
                         f"and recorded in History."
                     )
 
-                # ============================================
-                # REJECT PURCHASE
-                # ============================================
-
                 elif reject and is_purchase:
 
                     cursor = db.execute(
@@ -1336,10 +2032,6 @@ def review_dialog(
                     message = (
                         f"PR-{request_id:04d} rejected."
                     )
-
-                # ============================================
-                # REJECT REIMBURSEMENT
-                # ============================================
 
                 else:
 
@@ -1419,10 +2111,6 @@ completed_count = count_status(
     "Completed"
 )
 
-ready_count = count_status(
-    "Ready"
-)
-
 
 # ============================================================
 # MAIN NAVIGATION
@@ -1485,7 +2173,7 @@ if not section:
 
 
 # ============================================================
-# EXPENSES — PERSONAL REQUESTS ONLY
+# PERSONAL EXPENSES
 # ============================================================
 
 if section == "Expenses":
@@ -1520,8 +2208,7 @@ if section == "Expenses":
 
 
 # ============================================================
-# REIMBURSEMENTS — PERSONAL REQUESTS ONLY
-# APPROVED REQUESTS REMAIN VISIBLE
+# PERSONAL REIMBURSEMENTS
 # ============================================================
 
 elif section == "Reimbursements":
@@ -1543,11 +2230,9 @@ elif section == "Reimbursements":
         ORDER BY
 
             CASE status
-
                 WHEN 'Ready' THEN 1
                 WHEN 'Reimbursement pending' THEN 2
                 WHEN 'Completed' THEN 3
-
             END,
 
             id DESC
@@ -1557,7 +2242,7 @@ elif section == "Reimbursements":
 
 
 # ============================================================
-# PURCHASE APPROVALS — ALL PENDING PURCHASES
+# PURCHASE APPROVALS
 # ============================================================
 
 elif IS_ADMIN and section == "Purchase Approvals":
@@ -1575,7 +2260,7 @@ elif IS_ADMIN and section == "Purchase Approvals":
 
 
 # ============================================================
-# REIMBURSEMENT APPROVALS — ALL PENDING REIMBURSEMENTS
+# REIMBURSEMENT APPROVALS
 # ============================================================
 
 elif IS_ADMIN and section == "Reimbursement Approvals":
@@ -1593,7 +2278,7 @@ elif IS_ADMIN and section == "Reimbursement Approvals":
 
 
 # ============================================================
-# HISTORY — ADMIN ONLY
+# HISTORY
 # ============================================================
 
 elif IS_ADMIN and section == "History":
@@ -1615,7 +2300,7 @@ else:
 
 
 # ============================================================
-# ADMIN HISTORY DASHBOARD
+# HISTORY DASHBOARD
 # ============================================================
 
 if IS_ADMIN and section == "History":
@@ -1724,10 +2409,18 @@ STATUS_LABELS = {
 
 
 # ============================================================
-# HISTORY TABLE
+# HISTORY TABLE WITH PDF EXPORT
 # ============================================================
 
 if section == "History" and IS_ADMIN:
+
+    if not PDF_TEMPLATE.exists():
+
+        st.warning(
+            "PDF template missing. Upload "
+            "Athina_Logistics_Employee_Reimbursement.pdf "
+            "to the same folder as app.py."
+        )
 
     if not rows:
 
@@ -1745,7 +2438,8 @@ if section == "History" and IS_ADMIN:
             1.1,
             1.1,
             1.4,
-            1.0
+            0.9,
+            1.2
         ]
 
         headings = [
@@ -1756,7 +2450,8 @@ if section == "History" and IS_ADMIN:
             "Total",
             "Advance",
             "Reimbursement",
-            "Action"
+            "Action",
+            "Export"
         ]
 
         headers = st.columns(widths)
@@ -1810,6 +2505,8 @@ if section == "History" and IS_ADMIN:
                     f"**{eur(r['reimbursement'])}**"
                 )
 
+                # VIEW BUTTON
+
                 if cols[7].button(
                     "View",
                     key=f"history_{r['id']}",
@@ -1819,6 +2516,53 @@ if section == "History" and IS_ADMIN:
                     review_dialog(
                         r["id"],
                         approval=False
+                    )
+
+                # EXPORT PDF BUTTON
+
+                if PDF_TEMPLATE.exists():
+
+                    try:
+
+                        pdf_data = generate_pdf(r)
+
+                        reference = get_reference(r)
+
+                        employee_filename = "".join(
+                            char if char.isalnum()
+                            else "_"
+                            for char in r["employee"]
+                        )
+
+                        filename = (
+                            f"{reference}_"
+                            f"{employee_filename}.pdf"
+                        )
+
+                        cols[8].download_button(
+                            label="📄 Export PDF",
+                            data=pdf_data,
+                            file_name=filename,
+                            mime="application/pdf",
+                            key=f"export_pdf_{r['id']}",
+                            use_container_width=True,
+                            on_click="ignore",
+                            type="primary"
+                        )
+
+                    except Exception as error:
+
+                        cols[8].error(
+                            f"PDF error: {error}"
+                        )
+
+                else:
+
+                    cols[8].button(
+                        "Export PDF",
+                        key=f"missing_pdf_{r['id']}",
+                        disabled=True,
+                        use_container_width=True
                     )
 
 
@@ -1892,17 +2636,9 @@ else:
 
             cols = st.columns(widths)
 
-            # ================================================
-            # REQUEST ID
-            # ================================================
-
             cols[0].markdown(
                 f"**PR-{r['id']:04d}**"
             )
-
-            # ================================================
-            # EMPLOYEE
-            # ================================================
 
             cols[1].write(
                 r["employee"]
@@ -1911,10 +2647,6 @@ else:
             cols[1].caption(
                 r["department"]
             )
-
-            # ================================================
-            # CATEGORY
-            # ================================================
 
             cols[2].write(
                 r["category"]
@@ -1932,10 +2664,6 @@ else:
                 purpose_preview
             )
 
-            # ================================================
-            # DATE
-            # ================================================
-
             display_date = (
                 r["reimbursement_date"]
                 or r["purchase_date"]
@@ -1944,10 +2672,6 @@ else:
             cols[3].write(
                 show_date(display_date)
             )
-
-            # ================================================
-            # AMOUNT
-            # ================================================
 
             if r["reimbursement"] is not None:
 
@@ -1968,10 +2692,6 @@ else:
                 cols[4].caption(
                     "Advance requested"
                 )
-
-            # ================================================
-            # STATUS
-            # ================================================
 
             if (
                 r["status"] == "Ready"
@@ -2005,9 +2725,7 @@ else:
                     )
                 )
 
-            # ================================================
-            # EMPLOYEE / ADMIN PERSONAL REIMBURSEMENT
-            # ================================================
+            # COMPLETE REIMBURSEMENT
 
             if (
                 section == "Reimbursements"
@@ -2032,9 +2750,7 @@ else:
                         r["id"]
                     )
 
-            # ================================================
-            # ADMIN PURCHASE APPROVAL
-            # ================================================
+            # PURCHASE APPROVAL
 
             elif (
                 IS_ADMIN
@@ -2055,9 +2771,7 @@ else:
                         expected_status="Purchase pending"
                     )
 
-            # ================================================
-            # ADMIN REIMBURSEMENT APPROVAL
-            # ================================================
+            # REIMBURSEMENT APPROVAL
 
             elif (
                 IS_ADMIN
@@ -2078,9 +2792,7 @@ else:
                         expected_status="Reimbursement pending"
                     )
 
-            # ================================================
             # VIEW ONLY
-            # ================================================
 
             else:
 
